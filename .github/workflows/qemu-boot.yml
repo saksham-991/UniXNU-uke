@@ -131,8 +131,18 @@ jobs:
           EXTRA_ARGS: ${{ inputs.extra_kernel_args }}
         run: |
           set -euo pipefail
-          CODE="$(find /usr/share -name edk2-aarch64-code.fd -print -quit)"
-          VARS="$(find /usr/share -name edk2-arm-vars.fd -print -quit)"
+          echo "--- firmware candidates ---"
+          find /usr/share/AAVMF /usr/share/qemu-efi-aarch64 /usr/share/qemu -maxdepth 2 \
+            \( -name '*CODE*.fd' -o -name '*VARS*.fd' -o -name 'QEMU_EFI.fd' \) -printf '%p %s\n' 2>/dev/null || true
+          cat /usr/share/qemu/firmware/60-edk2-aarch64.json 2>/dev/null || true
+          # Ubuntu's qemu-efi-aarch64 ships AAVMF_CODE.fd/AAVMF_VARS.fd and
+          # QEMU_EFI.fd (no edk2-*-code/vars names).
+          CODE="$(find /usr/share -name AAVMF_CODE.fd -print -quit)"
+          VARS="$(find /usr/share -name AAVMF_VARS.fd -print -quit)"
+          if [ -z "$CODE" ] || [ -z "$VARS" ]; then
+            CODE="$(find /usr/share -name edk2-aarch64-code.fd -print -quit)"
+            VARS="$(find /usr/share -name edk2-arm-vars.fd -print -quit)"
+          fi
           if [ -z "$CODE" ] || [ -z "$VARS" ]; then
             CODE="$(find /usr/share -name QEMU_EFI.fd -print -quit)"
             VARS="$(find /usr/share -name QEMU_VARS.fd -print -quit)"
