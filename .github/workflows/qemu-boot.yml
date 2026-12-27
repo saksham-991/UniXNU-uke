@@ -62,7 +62,7 @@ jobs:
         run: |
           sudo apt-get update -qq
           sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq \
-            qemu-system-arm qemu-efi-aarch64 mtools device-tree-compiler aria2c ca-certificates curl
+            qemu-system-arm qemu-efi-aarch64 mtools device-tree-compiler aria2 ca-certificates curl
           qemu-system-aarch64 --version
           echo "--- EDK2 candidates ---"
           find /usr/share -maxdepth 4 \( -name 'edk2-aarch64-code.fd' -o -name 'QEMU_EFI.fd' \
