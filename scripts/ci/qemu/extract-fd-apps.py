@@ -74,7 +74,10 @@ def walk_sections(data, start, end, depth):
                     walk_sections(out, 0, len(out), depth + 1)
         elif stype == 0x17:                            # FV image
             walk_fv(data, body, s + ssize, depth + 1)
-        s += ssize
+        # PI spec: sections are 4-byte aligned; small ui/version sections are
+        # followed by padding, and skipping the alignment drops the next PE32
+        # (observed on the January FD: UniXNU.efi follows a 0x12-byte UI section).
+        s += (ssize + 3) & ~3
 
 
 def main():
