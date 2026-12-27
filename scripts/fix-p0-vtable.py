@@ -844,10 +844,17 @@ PINS_B += [
      'Exact 48-byte reference function at an LC_FUNCTION_STARTS entry: mrs getCpuData, '
      'reads cpu_base_timebase and CNTVCTSS_EL0 with the S2R retry loop, returns clock+timebase. '
      '25 retained kexts reference it and every call was redirected to the unmapped-function stub.'),
+    (0xfffffe000b42b4a0, 52, 'a0a8e9d8176fe091eab91a813c8a37b34dbe1df609c14d3f6763dd1397a91d88',
+     '_register_crypto_functions',
+     'Exact 0x34-byte reference function (starts bti c, ends ret) in com.apple.kernel called '
+     'through the auth-stub slot at 0xfffffff0084ac9e8 by byte-identical com.apple.kec.corecrypto '
+     '(0xac7242c); native symbol _register_crypto_functions at final 0xb48fe88 (delivered '
+     'kernel.macho symtab, 225020 symbols), globals 0xca8/0xcb0 vs reference 0x170/0x178 - the '
+     'offset difference is why the byte-shape matcher missed it.'),
 ]
-assert len(PINS) == 19 and len(PINS_B) == 12 and len(PINS_C) == 90, \
+assert len(PINS) == 19 and len(PINS_B) == 13 and len(PINS_C) == 90, \
     (len(PINS), len(PINS_B), len(PINS_C))
-assert len({pin[0] for pin in PINS + PINS_B + PINS_C}) == 121
+assert len({pin[0] for pin in PINS + PINS_B + PINS_C}) == 122
 assert len({pin[3] for pin in PINS_C}) == 90, 'PINS_C native symbols must be unique'
 assert len(DATA) == 3 and len(PINS_D) == 12, (len(DATA), len(PINS_D))
 assert len(PINS_E) == 15, len(PINS_E)
@@ -893,7 +900,7 @@ payload = {
     'data': [{'original': original, 'native_symbol': symbol, 'addend': addend, 'evidence': evidence}
              for original, symbol, addend, evidence in DATA + PINS_D + PINS_E],
 }
-assert len(payload['functions']) == 121 and len(payload['data']) == 30, \
+assert len(payload['functions']) == 122 and len(payload['data']) == 30, \
     (len(payload['functions']), len(payload['data']))
 out.write_text(json.dumps(payload, indent=1) + '\n')
 print(f'P0 pins: {len(payload["functions"])} functions, {len(payload["data"])} data in {out.name}')
