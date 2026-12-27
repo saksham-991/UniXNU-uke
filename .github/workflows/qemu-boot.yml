@@ -1,0 +1,189 @@
+name: qemu-boot
+
+# Boot a previously built QEMU-target kernel in the UniXNU/DarwinBoot/XNU
+# emulation harness: UEFI -> UniXNU menu -> DarwinBoot -> XNU, with serial and
+# ramfb screendumps. Runs on a GitHub arm64 runner; nothing touches the tablet.
+#
+# Inputs:
+#   run_id            linux-kernel-attempt run whose uke-kernel-uke-qemu_defconfig
+#                     artifact is booted
+#   timeout_sec       QEMU wall-clock timeout (default 1500)
+#   extra_kernel_args appended to the generated unixnu.toml entry args
+
+on:
+  workflow_dispatch:
+    inputs:
+      run_id:
+        description: 'linux-kernel-attempt run id whose QEMU kernel artifact is booted'
+        required: true
+        type: string
+      timeout_sec:
+        description: 'QEMU boot timeout in seconds'
+        required: false
+        default: '1500'
+        type: string
+      extra_kernel_args:
+        description: 'Extra XNU kernel args (optional, e.g. unixnu-stub-return=8)'
+        required: false
+        default: ''
+        type: string
+      kernel_release_tag:
+        description: 'Optional: boot kernel.macho from this release tag instead of a run artifact'
+        required: false
+        default: ''
+        type: string
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: qemu-boot-${{ inputs.run_id }}
+  cancel-in-progress: false
+
+jobs:
+  boot:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 220
+    steps:
+      - name: Check out the device repository
+        uses: actions/checkout@v4
+        with:
+          path: UniXNU-uke
+
+      - name: Check out UniXNU core
+        uses: actions/checkout@v4
+        with:
+          repository: Allenwdk/UniXNU
+          ref: main
+          path: UniXNU
+
+      - name: Install QEMU, EDK2 firmware and host tools
+        run: |
+          sudo apt-get update -qq
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq \
+            qemu-system-arm qemu-efi-aarch64 mtools device-tree-compiler aria2c ca-certificates curl
+          qemu-system-aarch64 --version
+          echo "--- EDK2 candidates ---"
+          find /usr/share -maxdepth 4 \( -name 'edk2-aarch64-code.fd' -o -name 'QEMU_EFI.fd' \
+            -o -name 'edk2-arm-vars.fd' -o -name 'QEMU_VARS.fd' \) -print
+
+      - name: Download ESP input assets (aria2c, 16 connections)
+        run: |
+          set -euo pipefail
+          mkdir -p assets
+          aria2c -q -x16 -s16 --allow-overwrite=true -d assets -o SILICIUM_UEFI.fd \
+            "https://github.com/${{ github.repository }}/releases/download/qemu-assets-809a52a0/SILICIUM_UEFI.fd"
+          aria2c -q -x16 -s16 --allow-overwrite=true -d assets -o 24A446-trust.bundle \
+            "https://github.com/${{ github.repository }}/releases/download/qemu-assets-809a52a0/24A446-trust.bundle"
+          aria2c -q -x16 -s16 --allow-overwrite=true -d assets -o iso_font.c \
+            "https://raw.githubusercontent.com/apple-oss-distributions/xnu/xnu-12377.121.6/osfmk/console/iso_font.c"
+          sha256sum assets/*
+          echo "809a52a053d7edf6eeca3e326365acf7bff83d4f64cfcafe35ea56a6049b421e  assets/SILICIUM_UEFI.fd" | sha256sum -c -
+          echo "dc655bcb2ddfaea214f9ec83659b3fc8d8b658bafac2b5a004fb4179a25c89bf  assets/24A446-trust.bundle" | sha256sum -c -
+
+      - name: Download the kernel artifact (signed URL via curl, then aria2c)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          if [ -n "${{ inputs.kernel_release_tag }}" ]; then
+            mkdir -p kernel/extracted/preserved
+            aria2c -q -x16 -s16 --allow-overwrite=true -d kernel/extracted/preserved -o kernel.macho \
+              "https://github.com/${{ github.repository }}/releases/download/${{ inputs.kernel_release_tag }}/kernel.macho"
+            test -f kernel/extracted/preserved/kernel.macho
+            exit 0
+          fi
+          NAME="uke-kernel-uke-qemu_defconfig-${{ inputs.run_id }}"
+          gh api "repos/${{ github.repository }}/actions/runs/${{ inputs.run_id }}/artifacts?per_page=100" \
+            --jq '.artifacts[] | [.name, .id] | @tsv' | tee artifacts.tsv
+          ART=$(awk -v n="$NAME" '$1 == n {print $2}' artifacts.tsv | head -1)
+          test -n "$ART" || { echo "artifact $NAME not found in run ${{ inputs.run_id }}"; exit 1; }
+          mkdir -p kernel
+          LOC=$(curl -sS -D - -o /dev/null \
+            -H "Authorization: Bearer $GH_TOKEN" \
+            -H "Accept: application/vnd.github+json" \
+            "https://api.github.com/repos/${{ github.repository }}/actions/artifacts/$ART/zip" \
+            | tr -d '\r' | awk 'tolower($1) == "location:" {print $2}' | tail -1)
+          test -n "$LOC" || { echo "no signed artifact URL"; exit 1; }
+          echo "downloading kernel artifact $ART with aria2c (16 connections)"
+          aria2c -q -x16 -s16 --allow-overwrite=true -d kernel -o artifact.zip "$LOC"
+          python3 -m zipfile -e kernel/artifact.zip kernel/extracted
+          find kernel/extracted -type f -maxdepth 3 -print
+          test -f kernel/extracted/preserved/kernel.macho
+
+      - name: Assemble the QEMU ESP
+        env:
+          UKE_DEVICE: ${{ github.workspace }}/UniXNU-uke
+          UKE_CORE: ${{ github.workspace }}/UniXNU
+          UKE_ESP_DIR: ${{ github.workspace }}/qemu-run
+          UKE_FD: ${{ github.workspace }}/assets/SILICIUM_UEFI.fd
+          UKE_TRUST: ${{ github.workspace }}/assets/24A446-trust.bundle
+          UKE_KERNEL: ${{ github.workspace }}/kernel/extracted/preserved/kernel.macho
+          UKE_NO_INITRD: '1'
+        run: |
+          set -euo pipefail
+          python3 UniXNU-uke/scripts/ci/qemu/build-esp.py | tee esp-assembly.log
+          grep -q 'DRY ASSEMBLY OK' esp-assembly.log
+
+      - name: Select EDK2 firmware and apply extra kernel args
+        env:
+          EXTRA_ARGS: ${{ inputs.extra_kernel_args }}
+        run: |
+          set -euo pipefail
+          CODE="$(find /usr/share -name edk2-aarch64-code.fd -print -quit)"
+          VARS="$(find /usr/share -name edk2-arm-vars.fd -print -quit)"
+          if [ -z "$CODE" ] || [ -z "$VARS" ]; then
+            CODE="$(find /usr/share -name QEMU_EFI.fd -print -quit)"
+            VARS="$(find /usr/share -name QEMU_VARS.fd -print -quit)"
+          fi
+          test -n "$CODE" -a -n "$VARS"
+          echo "EDK2_CODE=$CODE" >> "$GITHUB_ENV"
+          echo "EDK2_VARS=$VARS" >> "$GITHUB_ENV"
+          echo "EDK2 code=$CODE vars=$VARS"
+          if [ -n "${EXTRA_ARGS:-}" ]; then
+            python3 - <<'PY'
+          import os, re
+          from pathlib import Path
+          p = Path('qemu-run/esp/EFI/UniXNU/unixnu.toml')
+          s = p.read_text()
+          extra = os.environ['EXTRA_ARGS']
+          s2, n = re.subn(r'args = "([^"]*)"', lambda m: 'args = "' + m.group(1) + ' ' + extra + '"', s, count=1)
+          assert n == 1, 'args line not found in unixnu.toml'
+          p.write_text(s2)
+          print([l for l in s2.splitlines() if l.startswith('args =')][0])
+          PY
+          fi
+
+      - name: Boot QEMU under TCG (bounded, serial + ramfb OCR)
+        run: |
+          python3 UniXNU-uke/scripts/ci/qemu/run-qemu.py \
+            --esp qemu-run/esp \
+            --out qemu-run/run \
+            --serial qemu-run/run/serial.log \
+            --font assets/iso_font.c \
+            --code "$EDK2_CODE" \
+            --vars "$EDK2_VARS" \
+            --timeout "${{ inputs.timeout_sec }}" \
+            --first-dump 30 --poll 20
+
+      - name: Print serial tail and console timeline
+        if: always()
+        run: |
+          echo "=== serial tail ==="
+          tail -60 qemu-run/run/serial.log 2>/dev/null || true
+          echo "=== console timeline ==="
+          cat qemu-run/run/timeline.txt 2>/dev/null || true
+
+      - name: Upload QEMU evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: qemu-boot-${{ inputs.run_id }}
+          path: |
+            qemu-run/run/
+            qemu-run/out/ESP-SHA256SUMS
+            qemu-run/out/fat-listing.txt
+            esp-assembly.log
+          retention-days: 30
+          if-no-files-found: warn
