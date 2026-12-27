@@ -202,6 +202,14 @@ def main():
     # 5. unixnu.toml from the overlaid QEMU board config (loader=driver).
     pay = board.get('payload', {})
     args = list(pay.get('kernel_args', []))
+    # For QEMU panic capture the XNU console must draw: the board overlay
+    # deliberately mutes it (offline-legacy-noconsole=1) and defers it
+    # (-ukedeferredconsole).  Drop both only when explicitly asked.
+    if os.environ.get('UKE_QEMU_CONSOLE', '0').lower() in ('1', 'true', 'yes'):
+        drop = ('offline-legacy-noconsole=1', '-ukedeferredconsole')
+        dropped = [a for a in args if a in drop]
+        args = [a for a in args if a not in drop]
+        report.append(f'QEMU console         : enabled (dropped {dropped})')
     if TCG_EXTRA_ARG not in args:
         args.append(TCG_EXTRA_ARG)
     line = ' '.join(args)

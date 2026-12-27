@@ -121,6 +121,7 @@ jobs:
           UKE_TRUST: ${{ github.workspace }}/assets/24A446-trust.bundle
           UKE_KERNEL: ${{ github.workspace }}/kernel/extracted/preserved/kernel.macho
           UKE_NO_INITRD: '1'
+          UKE_QEMU_CONSOLE: '1'
         run: |
           set -euo pipefail
           python3 UniXNU-uke/scripts/ci/qemu/build-esp.py | tee esp-assembly.log

@@ -193,11 +193,20 @@ def main():
                 if text.strip():
                     print('--- console ---\n' + text + '\n---------------', flush=True)
                 low = text.lower()
-                if ('panic' in low or 'fileset: original component' in low
-                        or 'unmapped kernel function' in low):
+                serial_low = ''
+                if serial.exists():
+                    try:
+                        serial_low = serial.read_bytes()[-200000:].decode('latin1').lower()
+                    except Exception:
+                        serial_low = ''
+                markers = ('panic', 'fileset: original component', 'unmapped kernel function')
+                if any(m in low for m in markers) or any(m in serial_low for m in markers):
                     panic = True
                     result = 'panic'
                     print('PANIC SCREEN DETECTED', flush=True)
+                    if serial.exists():
+                        print('--- serial tail ---\n'
+                              + serial.read_bytes()[-4000:].decode('latin1', 'replace'), flush=True)
                     time.sleep(5)
                     try:
                         qmp.screendump(frame)
