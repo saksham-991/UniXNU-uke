@@ -58,7 +58,7 @@ jobs:
       - name: Check out the device repository (this fork)
         uses: actions/checkout@v4
         with:
-          repository: Dev-Sak/UniXNU-uke
+          repository: ${{ github.repository }}
           ref: main
           path: UniXNU-uke
 
@@ -284,46 +284,19 @@ jobs:
           # the bootstrap and selected-defconfig trees and keep the argument;
           # otherwise warn and let the caller strip it (previous behavior).
           restore_fileset_reference() {
-            local token rel run_id artifact_id tmp reference boardname osseg stem work
-            token="${UKE_PAT:-${GH_PAT_PRIVATE:-}}"
+            local rel tmp reference boardname osseg stem work
             rel=$(python3 -c 'import tomllib;a=tomllib.load(open("UniXNU-uke/board.toml","rb")).get("kernel",{}).get("prelink",{}).get("extra_args",[]);print(a[a.index("--fileset-reference")+1] if "--fileset-reference" in a else "")' 2>/dev/null || true)
             [ -n "$rel" ] || return 1
-            if ! command -v gh >/dev/null 2>&1; then
-              echo "::warning::fileset reference: gh is not installed; stripping --fileset-reference"
-              return 1
-            fi
-            if [ -z "$token" ]; then
-              echo "::warning::fileset reference: neither UKE_PAT nor GH_PAT_PRIVATE is set; stripping --fileset-reference"
-              return 1
-            fi
-            run_id=$(GH_TOKEN="$token" gh api "repos/$GITHUB_REPOSITORY/actions/workflows/build-fileset-reference.yml/runs?status=success&per_page=1" --jq '.workflow_runs[0].id // empty' 2>/dev/null || true)
-            if [ -z "$run_id" ]; then
-              echo "::warning::fileset reference: no successful build-fileset-reference.yml run in $GITHUB_REPOSITORY; stripping --fileset-reference"
-              return 1
-            fi
-            artifact_id=$(GH_TOKEN="$token" gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run_id/artifacts?per_page=100" --jq '.artifacts[] | select(.name == "uke-fileset-reference" and (.expired | not)) | .id' 2>/dev/null | head -1 || true)
-            if [ -z "$artifact_id" ]; then
-              echo "::warning::fileset reference: run $run_id has no unexpired uke-fileset-reference artifact; stripping --fileset-reference"
-              return 1
-            fi
             tmp=$(mktemp -d)
-            if ! GH_TOKEN="$token" gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$artifact_id/zip" > "$tmp/artifact.zip" 2>/dev/null \
-               || ! python3 -m zipfile -e "$tmp/artifact.zip" "$tmp/artifact"; then
-              echo "::warning::fileset reference: artifact $artifact_id download or extraction failed; stripping --fileset-reference"
+            # Public release asset in this fork (kept out of git so the
+            # Apple-derived comparison kernel is never committed).
+            if ! curl -fsSL -o "$tmp/reference.macho" \
+                 "https://github.com/$GITHUB_REPOSITORY/releases/download/fileset-reference-2f9eabe4/$(basename "$rel")"; then
+              echo "::warning::fileset reference: release asset download failed; stripping --fileset-reference"
               rm -rf "$tmp"
               return 1
             fi
-            reference=$(find "$tmp/artifact" -type f -name "$(basename "$rel")" | head -1 || true)
-            if [ -z "$reference" ]; then
-              echo "::warning::fileset reference: artifact $artifact_id has no $(basename "$rel"); stripping --fileset-reference"
-              rm -rf "$tmp"
-              return 1
-            fi
-            if [ -f "$tmp/artifact/SHA256SUMS" ] && ! ( cd "$tmp/artifact" && sha256sum -c --quiet SHA256SUMS ); then
-              echo "::warning::fileset reference: artifact $artifact_id fails its SHA256SUMS check; stripping --fileset-reference"
-              rm -rf "$tmp"
-              return 1
-            fi
+            reference="$tmp/reference.macho"
             boardname=$(python3 -c "import tomllib;print(tomllib.load(open('UniXNU-uke/board.toml','rb'))['board']['name'])")
             osseg=$(python3 -c "import tomllib;print(tomllib.load(open('UniXNU-uke/board.toml','rb'))['board']['os_profile'])")
             stem="${DEFCONFIG_NAME%_defconfig}"
@@ -335,7 +308,7 @@ jobs:
               fi
             done
             rm -rf "$tmp"
-            echo "fileset reference staged at $rel for $boardname/$osseg (bootstrap + $stem) from run $run_id"
+            echo "fileset reference staged at $rel for $boardname/$osseg (bootstrap + $stem) from public release fileset-reference-2f9eabe4"
             return 0
           }
           # Split-seg injection (chair-verified tool): this ld64 does not emit
@@ -2617,13 +2590,10 @@ jobs:
           ls -l ../artifacts || true
           df -h "$GITHUB_WORKSPACE" / || true
 
-      - name: Push kernel to private repo branch (success only)
+      - name: Package kernel deliver set (success only)
         if: success()
-        env:
-          GH_PAT_PRIVATE: ${{ secrets.GH_PAT_PRIVATE }}
         run: |
           set -euo pipefail
-          test -n "${GH_PAT_PRIVATE:-}" || { echo "::error::repo secret GH_PAT_PRIVATE is empty on this fork"; exit 1; }
           STEM=$(printf %s "${{ inputs.defconfig || 'uke-userland_defconfig' }}" | sed 's/_defconfig$//')
           OSSEG=$(python3 -c "import tomllib;print(tomllib.load(open('UniXNU-uke/board.toml','rb'))['board']['os_profile'])")
           test -f UniXNU-uke/board.toml || { echo "::error::UniXNU-uke/board.toml not found"; exit 1; }
@@ -2633,55 +2603,32 @@ jobs:
           test -f "$FULLWORK/kernel/kernel.json"
           SHA=$(sha256sum "$FULLWORK/kernel/kernel.macho" | awk '{print $1}')
           echo "kernel.macho sha256: $SHA"
-          # Pair the real kernel.json with the delivered kernel bytes.
           python3 - "$FULLWORK/kernel/kernel.json" "$SHA" <<'PY'
           import json, sys
           record = json.loads(open(sys.argv[1]).read())
           assert record.get('candidate_sha256') == sys.argv[2], (record.get('candidate_sha256'), sys.argv[2])
           print('kernel.json candidate_sha256 matches kernel.macho')
           PY
-          DEST="$RUNNER_TEMP/private-push"
-          rm -rf "$DEST"
-          git clone --depth 1 --branch main "https://x-access-token:${GH_PAT_PRIVATE}@github.com/Dev-Sak/unixnu-uke-private.git" "$DEST"
-          cd "$DEST"
-          git config user.name "github-actions[bot]"
-          git config user.email "github-actions[bot]@users.noreply.github.com"
-          # Deliver set on an immutable per-run ORPHAN branch: a shallow
-          # retrieval of it contains only the delivered files.
-          BRANCH="linux-kernel-attempt-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
-          git checkout --orphan "$BRANCH"
-          git rm -rf --cached . >/dev/null 2>&1 || true
-          rm -rf preserved && mkdir -p preserved
-          cp "$GITHUB_WORKSPACE/$FULLWORK/kernel/kernel.macho" preserved/kernel.macho
-          cp "$GITHUB_WORKSPACE/$FULLWORK/kernel/kernel.json" preserved/kernel.json
-          # Symbol map of the native build: names every native address so a
-          # parked PC in a stripped collection can be resolved.
-          if [ -f "$GITHUB_WORKSPACE/$FULLWORK/kernel/kernel.map.json" ]; then
-            cp "$GITHUB_WORKSPACE/$FULLWORK/kernel/kernel.map.json" preserved/kernel.map.json
-          fi
-          # Provenance so local assembly can pair the exact seed (chair):
-          if [ -f "$GITHUB_WORKSPACE/$FULLWORK/tree/build/xnu/owner-data-volume.h" ]; then
-            cp "$GITHUB_WORKSPACE/$FULLWORK/tree/build/xnu/owner-data-volume.h" preserved/owner-data-volume.h
-          fi
-          grep '^CONFIG_XNU_OWNER_DATA_VOLUME_UUID' "$GITHUB_WORKSPACE/$FULLWORK/.config" > preserved/owner-data-volume.config.txt || true
-          # Seed .dbr (1.1 MiB): delivered whenever staged; visibility of the
-          # destination is an operator decision, not a build gate.
-          if [ -f "$GITHUB_WORKSPACE/UniXNU/build/owner-data-fixture/owner-data-80.dbr" ]; then
-            cp "$GITHUB_WORKSPACE/UniXNU/build/owner-data-fixture/owner-data-80.dbr" preserved/owner-data-80.dbr
-          else
-            echo "::warning::seed .dbr absent in the build tree; not delivered"
-          fi
-          # Manifest generated from the ACTUAL delivered set, then verified.
-          ( cd preserved && find . -maxdepth 1 -type f ! -name SHA256SUMS -printf '%f\n' | LC_ALL=C sort | xargs sha256sum > SHA256SUMS && cat SHA256SUMS && sha256sum -c SHA256SUMS )
-          # -f: the private repo .gitignore carries *.macho; the delivered kernel must not be skipped.
-          git add -f preserved
-          git commit -m "uke userland kernel (linux-kernel attempt, run $GITHUB_RUN_ID/$GITHUB_RUN_ATTEMPT, sha256 $SHA)"
-          git push origin "$BRANCH"
-          # Moving pointer (best effort).
-          git push --force-with-lease origin "HEAD:linux-kernel-attempt" || git push --force origin "HEAD:linux-kernel-attempt" || true
-          # Post-push confirmation of the immutable branch.
-          test "$(git ls-remote origin "refs/heads/$BRANCH" | cut -f1)" = "$(git rev-parse HEAD)"
-          echo "delivered branch: $BRANCH (kernel.macho sha256=$SHA; pointer linux-kernel-attempt updated best effort)"
+          DEST="$GITHUB_WORKSPACE/deliver/preserved"
+          rm -rf "$GITHUB_WORKSPACE/deliver"
+          mkdir -p "$DEST"
+          cp "$FULLWORK/kernel/kernel.macho" "$DEST/kernel.macho"
+          cp "$FULLWORK/kernel/kernel.json" "$DEST/kernel.json"
+          if [ -f "$FULLWORK/kernel/kernel.map.json" ]; then cp "$FULLWORK/kernel/kernel.map.json" "$DEST/kernel.map.json"; fi
+          if [ -f "$FULLWORK/tree/build/xnu/owner-data-volume.h" ]; then cp "$FULLWORK/tree/build/xnu/owner-data-volume.h" "$DEST/owner-data-volume.h"; fi
+          grep '^CONFIG_XNU_OWNER_DATA_VOLUME_UUID' "$FULLWORK/.config" > "$DEST/owner-data-volume.config.txt" || true
+          if [ -f "UniXNU/build/owner-data-fixture/owner-data-80.dbr" ]; then cp "UniXNU/build/owner-data-fixture/owner-data-80.dbr" "$DEST/owner-data-80.dbr"; else echo "::warning::seed .dbr absent in the build tree; not delivered"; fi
+          ( cd "$DEST" && find . -maxdepth 1 -type f ! -name SHA256SUMS -printf '%f\n' | LC_ALL=C sort | xargs sha256sum > SHA256SUMS && cat SHA256SUMS && sha256sum -c SHA256SUMS )
+          echo "$SHA" > "$GITHUB_WORKSPACE/deliver/kernel.macho.sha256"
+
+      - name: Upload kernel deliver set (public artifact)
+        if: success()
+        uses: actions/upload-artifact@v4
+        with:
+          name: uke-kernel-${{ inputs.defconfig || 'uke-userland_defconfig' }}-${{ github.run_id }}
+          path: deliver/
+          retention-days: 30
+          if-no-files-found: error
 
       - name: Save the Linux toolchain cache
         # Runs even when the kernel job fails downstream (explicit save step,
@@ -2703,4 +2650,4 @@ jobs:
 
       - name: Note (no public artifact)
         if: always()
-        run: echo "linux-kernel attempt finished; kernel binaries are never uploaded as public artifacts from this workflow (private-repo branch push only, on success)."
+        run: echo "linux-kernel attempt finished; kernel deliver set is uploaded as the public artifact uke-kernel-${{ inputs.defconfig || 'uke-userland_defconfig' }}-${{ github.run_id }} on success."
