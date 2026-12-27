@@ -119,6 +119,12 @@ jobs:
           sudo docker image prune -af >/dev/null 2>&1 || true
           df -h "$GITHUB_WORKSPACE" / || df -h
 
+      - name: Install aria2 for 16-connection downloads
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq aria2
+          aria2c --version | head -1
+
       - name: Restore the Linux toolchain cache (free on public repos)
         # The LLVM-from-source build dominates wall time (~29-33 min measured:
         # run 49528709512 toolchain 11:25:01Z -> 11:53:49Z). Explicit
@@ -290,7 +296,7 @@ jobs:
             tmp=$(mktemp -d)
             # Public release asset in this fork (kept out of git so the
             # Apple-derived comparison kernel is never committed).
-            if ! curl -fsSL -o "$tmp/reference.macho" \
+            if ! aria2c -q -x16 -s16 --allow-overwrite=true -d "$tmp" -o reference.macho \
                  "https://github.com/$GITHUB_REPOSITORY/releases/download/fileset-reference-2f9eabe4/$(basename "$rel")"; then
               echo "::warning::fileset reference: release asset download failed; stripping --fileset-reference"
               rm -rf "$tmp"
